@@ -1,0 +1,2 @@
+build --action_env=CCACHE_DISABLE=1
+build --repo_env=CC=/usr/bin/gcc

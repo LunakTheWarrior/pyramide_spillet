@@ -1,0 +1,8 @@
+load("@rules_cc//cc:defs.bzl", "cc_binary")
+
+cc_binary(
+    name = "pyramid_bot",
+    srcs = ["pyramid_bot.cc"],
+    copts = ["-std=c++23", "-Wall", "-Wextra", "-Wpedantic"],
+    linkopts = ["-lX11", "-lXtst"],
+)
