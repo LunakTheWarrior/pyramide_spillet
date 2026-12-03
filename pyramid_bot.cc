@@ -63,6 +63,17 @@ public:
         return value;
     }
 
+    template <typename T>
+    bool set(Address address, T value) const {
+        iovec local{&value, sizeof(value)};
+        iovec remote{reinterpret_cast<void*>(address), sizeof(value)};
+        const auto count = process_vm_writev(pid_, &local, 1, &remote, 1, 0);
+        if (count < 0 && errno == EPERM) {
+            throw std::runtime_error("process_vm_writev: tilgang nekta til Pyramid.exe");
+        }
+        return count == sizeof(value);
+    }
+
     bool string_is(Address address, std::string_view expected) const {
         std::array<char, 64> buffer{};
         const auto size = expected.size() + 1;
@@ -268,6 +279,21 @@ std::optional<std::array<float, tuning_fields.size()>> read_tuning(
     return result;
 }
 
+bool set_perfect_xp(const Memory& memory, Address object, int amount) {
+    const auto vtable = memory.get<Address>(object).value_or(0);
+    const auto klass = memory.get<Address>(vtable).value_or(0);
+    if (!class_is(memory, klass, "TrainingTuning", "Pyramid.Data")) {
+        return false;
+    }
+    constexpr std::array fields{"xpPerfect"};
+    const auto offsets = find_fields(memory, klass, fields);
+    if (!offsets) {
+        return false;
+    }
+    const auto current = memory.get<int>(object + (*offsets)[0]);
+    return current == amount || memory.set(object + (*offsets)[0], amount);
+}
+
 bool is_game(int pid) {
     const auto path = "/proc/" + std::to_string(pid);
     std::ifstream comm(path + "/comm");
@@ -376,10 +402,11 @@ struct Tracking {
     std::optional<std::array<float, tuning_fields.size()>> tuning = std::nullopt;
 };
 
-void play(int pid, const Mouse* mouse) {
+void play(int pid, const Mouse* mouse, std::optional<int> perfect_xp) {
     const Memory memory(pid);
     Layout layout;
     std::unordered_map<Address, Tracking> tracked;
+    std::unordered_set<Address> configured_tuning;
     auto last_status = Clock::now();
     bool reported_layout = false;
     bool reported_mode = false;
@@ -446,6 +473,14 @@ void play(int pid, const Mouse* mouse) {
             if (!track.tuning) {
                 continue;
             }
+            if (perfect_xp && !configured_tuning.contains(state->tuning)) {
+                if (set_perfect_xp(memory, state->tuning, *perfect_xp)) {
+                    std::cout << "Sett klienten sin xpPerfect til " << *perfect_xp << ".\n";
+                } else {
+                    std::cerr << "Klarte ikkje å endre xpPerfect i klienten.\n";
+                }
+                configured_tuning.insert(state->tuning);
+            }
             const auto [width, shrink, minimum, perfect, rep_lock, miss_lock] = *track.tuning;
             const auto settle = std::chrono::duration<float>(std::max({rep_lock, miss_lock, 0.35f}));
             if (now - track.lock_changed < settle) {
@@ -479,10 +514,11 @@ void play(int pid, const Mouse* mouse) {
 int main(int argc, char** argv) try {
     int pid = 0;
     bool dry_run = false;
+    std::optional<int> perfect_xp;
     for (int i = 1; i < argc; ++i) {
         const std::string_view arg(argv[i]);
         if (arg == "--help") {
-            std::cout << "Bruk: pyramid_bot [--dry-run] [--pid PID]\n";
+            std::cout << "Bruk: pyramid_bot [--dry-run] [--pid PID] [--perfect-xp N]\n";
             return 0;
         }
         if (arg == "--dry-run") {
@@ -493,6 +529,14 @@ int main(int argc, char** argv) try {
             if (error != std::errc{} || end != value.data() + value.size() || pid <= 0) {
                 throw std::runtime_error("Ugyldig PID");
             }
+        } else if (arg == "--perfect-xp" && i + 1 < argc) {
+            const std::string_view value(argv[++i]);
+            int amount = 0;
+            const auto [end, error] = std::from_chars(value.data(), value.data() + value.size(), amount);
+            if (error != std::errc{} || end != value.data() + value.size() || amount <= 0) {
+                throw std::runtime_error("--perfect-xp må vere eit positivt heiltal");
+            }
+            perfect_xp = amount;
         } else {
             throw std::runtime_error("Ukjent argument. Bruk --help.");
         }
@@ -506,7 +550,7 @@ int main(int argc, char** argv) try {
     if (!dry_run) {
         mouse.emplace();
     }
-    play(pid, mouse ? &*mouse : nullptr);
+    play(pid, mouse ? &*mouse : nullptr, perfect_xp);
     return 0;
 } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';

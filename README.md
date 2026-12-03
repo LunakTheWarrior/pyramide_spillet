@@ -58,6 +58,16 @@ Hjelpeteksten viser argumenta:
 ./bazel-bin/pyramid_bot --help
 ```
 
+## Eigne XP for perfekte treff
+
+Du kan be klienten sende ein annan grunnverdi for `xpPerfect` med `--perfect-xp`:
+
+```sh
+./bazel-bin/pyramid_bot --perfect-xp 500
+```
+
+Verdien blir endra i klientminnet før spelet reknar ut XP-beløpet for eit perfekt treff. Serveren har eit XP-budsjett og kan avgrense kor mykje som faktisk blir godkjent. Dette endrar berre grunnverdien for perfekte vektløft.
+
 ## Feilsøking
 
 - **`Fann ikkje Pyramid.exe`**: Start spelet før du startar boten.
