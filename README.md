@@ -26,7 +26,7 @@ bazel-bin/pyramid_bot
 
 1. Start *How They Built the Pyramids* frå Steam.
 2. Opne vektminispellet og vent til nåla rører på seg.
-3. Køyr boten frå eit terminalvindauge:
+3. Køyr boten frå eit terminalvindauge. Om automatisk prosessdeteksjon ikkje finn spelet, bruk PID-argumentet under:
 
 ```sh
 ./bazel-bin/pyramid_bot
@@ -46,7 +46,7 @@ For å sjå når boten ville ha klikka utan at han sender museklikk:
 
 ## Vel prosess manuelt
 
-Dersom fleire spelprosessar køyrer, kan du finne PID-en til `Pyramid.exe` og starte boten slik:
+Du kan hoppe over automatisk prosessdeteksjon og peike direkte på spelet ved å finne PID-en til `Pyramid.exe` og starte boten slik:
 
 ```sh
 ./bazel-bin/pyramid_bot --pid 12345

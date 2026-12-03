@@ -189,7 +189,7 @@ struct Layout {
             }
             result = {klass, *weights, *base};
             return true;
-        }, false);
+        });
         return result;
     }
 
