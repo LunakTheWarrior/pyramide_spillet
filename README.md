@@ -68,6 +68,24 @@ Du kan be klienten sende ein annan grunnverdi for `xpPerfect` med `--perfect-xp`
 
 Verdien blir endra i klientminnet før spelet reknar ut XP-beløpet for eit perfekt treff. Serveren har eit XP-budsjett og kan avgrense kor mykje som faktisk blir godkjent. Dette endrar berre grunnverdien for perfekte vektløft.
 
+## Endre brick-kapasitet
+
+Du kan setje klienten sin grunnkapasitet for brick-stakken, til dømes 500:
+
+```sh
+./bazel-bin/pyramid_bot --carry-capacity 500
+```
+
+Kapasiteten blir rekna ut frå `stackBase`, styrkenivå og spelebonusar. Serveren kan framleis handheve sin eigen kapasitet, så dette påverkar berre autoritativ kapasitet dersom spelet køyrer som vert på same prosess.
+
+Du kan også setje klienten sin styrkegrad, opp til spelet sitt nivåtak:
+
+```sh
+./bazel-bin/pyramid_bot --strength-level 9999 --carry-capacity 500
+```
+
+På ein ekstern server må den same verdien endrast på serverprosessen for at serveren skal godta den større kapasiteten.
+
 ## Feilsøking
 
 - **`Fann ikkje Pyramid.exe`**: Start spelet før du startar boten.

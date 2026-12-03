@@ -39,6 +39,8 @@ constexpr Address class_token = 0x58;
 constexpr Address class_fields = 0x98;
 constexpr Address field_stride = 0x20;
 constexpr std::uint32_t weights_token = 0x02000233;
+constexpr std::uint32_t game_tuning_token = 0x020004e4;
+constexpr std::uint32_t player_carry_token = 0x020002ba;
 
 class Memory {
 public:
@@ -253,6 +255,109 @@ struct Layout {
     }
 };
 
+struct GameTuningLayout {
+    Address klass = 0;
+    unsigned stack_base = 0;
+
+    static GameTuningLayout discover(const Memory& memory) {
+        GameTuningLayout result;
+        memory.scan<std::uint32_t>([&](Address address, std::uint32_t token) {
+            if (token != game_tuning_token || address % alignof(Address) != 0) {
+                return false;
+            }
+            const Address klass = address - class_token;
+            if (!class_is(memory, klass, "GameTuning", "Pyramid.Data")) {
+                return false;
+            }
+            constexpr std::array fields{"stackBase"};
+            const auto offsets = find_fields(memory, klass, fields);
+            if (!offsets) {
+                return false;
+            }
+            result = {klass, (*offsets)[0]};
+            return true;
+        });
+        return result;
+    }
+
+    std::vector<Address> instances(const Memory& memory) const {
+        std::unordered_set<Address> vtables;
+        memory.scan<Address>([&](Address address, Address value) {
+            if (value == klass) {
+                vtables.insert(address);
+            }
+            return false;
+        });
+        std::vector<Address> objects;
+        memory.scan<Address>([&](Address address, Address value) {
+            if (!vtables.contains(value)) {
+                return false;
+            }
+            const auto capacity = memory.get<int>(address + stack_base);
+            if (capacity && *capacity >= 0 && *capacity <= 10000) {
+                objects.push_back(address);
+            }
+            return false;
+        });
+        return objects;
+    }
+
+    bool set_capacity(const Memory& memory, Address object, int capacity) const {
+        return memory.set(object + stack_base, capacity);
+    }
+};
+
+struct CarryStrengthLayout {
+    Address klass = 0;
+    unsigned level_offset = 0;
+
+    static CarryStrengthLayout discover(const Memory& memory) {
+        CarryStrengthLayout result;
+        memory.scan<std::uint32_t>([&](Address address, std::uint32_t token) {
+            if (token != player_carry_token || address % alignof(Address) != 0) {
+                return false;
+            }
+            const Address klass = address - class_token;
+            if (!class_is(memory, klass, "PlayerCarry", "Pyramid.Player")) {
+                return false;
+            }
+            constexpr std::array fields{"<StrengthLevel>k__BackingField"};
+            const auto offsets = find_fields(memory, klass, fields);
+            if (!offsets) {
+                return false;
+            }
+            result = {klass, (*offsets)[0]};
+            return true;
+        });
+        return result;
+    }
+
+    std::vector<Address> instances(const Memory& memory) const {
+        std::unordered_set<Address> vtables;
+        memory.scan<Address>([&](Address address, Address value) {
+            if (value == klass) {
+                vtables.insert(address);
+            }
+            return false;
+        });
+        std::vector<Address> objects;
+        memory.scan<Address>([&](Address address, Address value) {
+            if (vtables.contains(value)) {
+                const auto level = memory.get<int>(address + level_offset);
+                if (level && *level >= 0 && *level <= 10000) {
+                    objects.push_back(address);
+                }
+            }
+            return false;
+        });
+        return objects;
+    }
+
+    bool set_level(const Memory& memory, Address object, int level) const {
+        return memory.set(object + level_offset, level);
+    }
+};
+
 std::optional<std::array<float, tuning_fields.size()>> read_tuning(
     const Memory& memory, Address object) {
     const auto vtable = memory.get<Address>(object).value_or(0);
@@ -352,25 +457,45 @@ public:
     ~Mouse() { XCloseDisplay(display_); }
 
     bool click(int game) const {
+        error_.clear();
         const auto window = property(DefaultRootWindow(display_), active_, XA_WINDOW);
-        if (!window || property(window, pid_, XA_CARDINAL) != static_cast<unsigned>(game)) {
+        if (!window) {
+            error_ = "X11 fann ikkje eit aktivt vindauge";
             return false;
         }
-        Window root, child;
-        int root_x, root_y, x, y;
-        unsigned keys;
+        const auto window_pid = property(window, pid_, XA_CARDINAL);
+        if (window_pid != static_cast<unsigned>(game)) {
+            error_ = "aktivt vindauge har PID " + std::to_string(window_pid) +
+                     ", men Pyramid.exe har PID " + std::to_string(game);
+            return false;
+        }
         XWindowAttributes attributes;
-        if (!XGetWindowAttributes(display_, window, &attributes) ||
-            !XQueryPointer(display_, window, &root, &child, &root_x, &root_y, &x, &y, &keys) ||
-            x < 0 || x >= attributes.width || y < 0 || y >= attributes.height ||
-            (keys & Button1Mask)) {
+        if (!XGetWindowAttributes(display_, window, &attributes) || attributes.width <= 0 ||
+            attributes.height <= 0) {
+            error_ = "X11 klarte ikkje å lese storleiken på spelvindauget";
+            return false;
+        }
+        Window root = DefaultRootWindow(display_);
+        Window child = 0;
+        int root_x = 0;
+        int root_y = 0;
+        if (!XTranslateCoordinates(display_, window, root, attributes.width / 2,
+                                   attributes.height / 2, &root_x, &root_y, &child) ||
+            !XTestFakeMotionEvent(display_, DefaultScreen(display_), root_x, root_y,
+                                  CurrentTime)) {
+            error_ = "XTEST klarte ikkje å flytte musepeikaren";
             return false;
         }
         const auto down = XTestFakeButtonEvent(display_, 1, True, CurrentTime);
         const auto up = XTestFakeButtonEvent(display_, 1, False, 20);
         XFlush(display_);
+        if (!down || !up) {
+            error_ = "XTEST klarte ikkje å sende museklikket";
+        }
         return down && up;
     }
+
+    const std::string& last_error() const { return error_; }
 
 private:
     unsigned long property(Window window, Atom key, Atom type) const {
@@ -391,6 +516,7 @@ private:
     Display* display_;
     Atom active_;
     Atom pid_;
+    mutable std::string error_;
 };
 
 struct Tracking {
@@ -402,17 +528,59 @@ struct Tracking {
     std::optional<std::array<float, tuning_fields.size()>> tuning = std::nullopt;
 };
 
-void play(int pid, const Mouse* mouse, std::optional<int> perfect_xp) {
+void play(int pid, const Mouse* mouse, std::optional<int> perfect_xp,
+          std::optional<int> carry_capacity, std::optional<int> strength_level) {
     const Memory memory(pid);
     Layout layout;
+    GameTuningLayout game_tuning;
+    CarryStrengthLayout carry_strength;
     std::unordered_map<Address, Tracking> tracked;
     std::unordered_set<Address> configured_tuning;
+    std::unordered_set<Address> configured_game_tuning;
+    std::unordered_set<Address> configured_strength_objects;
     auto last_status = Clock::now();
+    auto last_capacity_scan = Clock::now() - 1s;
     bool reported_layout = false;
     bool reported_mode = false;
     std::cout << "Les Pyramid.exe (PID " << pid << "). Opne vektminispelet.\n";
     while (is_game(pid)) {
         const auto now = Clock::now();
+        if ((carry_capacity || strength_level) && now - last_capacity_scan >= 1s) {
+            last_capacity_scan = now;
+            if (carry_capacity && !game_tuning.klass) {
+                game_tuning = GameTuningLayout::discover(memory);
+            }
+            if (carry_capacity && game_tuning.klass) {
+                for (const auto object : game_tuning.instances(memory)) {
+                    if (configured_game_tuning.contains(object)) {
+                        continue;
+                    }
+                    if (game_tuning.set_capacity(memory, object, *carry_capacity)) {
+                        std::cout << "Sett klienten sin brick-kapasitet til "
+                                  << *carry_capacity << ".\n";
+                    } else {
+                        std::cerr << "Klarte ikkje å endre brick-kapasiteten.\n";
+                    }
+                    configured_game_tuning.insert(object);
+                }
+            }
+            if (strength_level && !carry_strength.klass) {
+                carry_strength = CarryStrengthLayout::discover(memory);
+            }
+            if (strength_level && carry_strength.klass) {
+                for (const auto object : carry_strength.instances(memory)) {
+                    if (configured_strength_objects.contains(object)) {
+                        continue;
+                    }
+                    if (carry_strength.set_level(memory, object, *strength_level)) {
+                        std::cout << "Sett klienten sin styrkegrad til " << *strength_level << ".\n";
+                    } else {
+                        std::cerr << "Klarte ikkje å endre klienten sin styrkegrad.\n";
+                    }
+                    configured_strength_objects.insert(object);
+                }
+            }
+        }
         if (!layout.klass) {
             layout = Layout::discover(memory);
             if (layout.klass && !reported_layout) {
@@ -441,7 +609,6 @@ void play(int pid, const Mouse* mouse, std::optional<int> perfect_xp) {
             std::this_thread::sleep_for(250ms);
             continue;
         }
-        const auto active_before = tracked.size();
         for (auto it = tracked.begin(); it != tracked.end();) {
             auto& [address, track] = *it;
             const auto state = layout.sample(memory, address);
@@ -464,7 +631,7 @@ void play(int pid, const Mouse* mouse, std::optional<int> perfect_xp) {
             }
             track.moved = now;
             ++track.movement_samples;
-            if (active_before != 1 || track.movement_samples < 2) {
+            if (track.movement_samples < 2) {
                 continue;
             }
             if (!track.tuning) {
@@ -501,12 +668,12 @@ void play(int pid, const Mouse* mouse, std::optional<int> perfect_xp) {
                         track.lock_changed = now;
                     }
                 } else if (now - last_status > 2s) {
-                    std::cout << "Treffsona nådd, men spelet er ikkje aktivt X11-vindauge eller musepeikaren er utanfor vindauget.\n";
+                    std::cout << "Treffsona nådd, men klikket feila: " << mouse->last_error() << ".\n";
                     last_status = now;
                 }
             }
         }
-        std::this_thread::sleep_for(2ms);
+        std::this_thread::sleep_for(1ms);
     }
 }
 }  // namespace
@@ -515,10 +682,12 @@ int main(int argc, char** argv) try {
     int pid = 0;
     bool dry_run = false;
     std::optional<int> perfect_xp;
+    std::optional<int> carry_capacity;
+    std::optional<int> strength_level;
     for (int i = 1; i < argc; ++i) {
         const std::string_view arg(argv[i]);
         if (arg == "--help") {
-            std::cout << "Bruk: pyramid_bot [--dry-run] [--pid PID] [--perfect-xp N]\n";
+            std::cout << "Bruk: pyramid_bot [--dry-run] [--pid PID] [--perfect-xp N] [--carry-capacity N] [--strength-level N]\n";
             return 0;
         }
         if (arg == "--dry-run") {
@@ -537,6 +706,22 @@ int main(int argc, char** argv) try {
                 throw std::runtime_error("--perfect-xp må vere eit positivt heiltal");
             }
             perfect_xp = amount;
+        } else if (arg == "--carry-capacity" && i + 1 < argc) {
+            const std::string_view value(argv[++i]);
+            int amount = 0;
+            const auto [end, error] = std::from_chars(value.data(), value.data() + value.size(), amount);
+            if (error != std::errc{} || end != value.data() + value.size() || amount <= 0 || amount > 10000) {
+                throw std::runtime_error("--carry-capacity må vere mellom 1 og 10000");
+            }
+            carry_capacity = amount;
+        } else if (arg == "--strength-level" && i + 1 < argc) {
+            const std::string_view value(argv[++i]);
+            int amount = 0;
+            const auto [end, error] = std::from_chars(value.data(), value.data() + value.size(), amount);
+            if (error != std::errc{} || end != value.data() + value.size() || amount < 0 || amount > 9999) {
+                throw std::runtime_error("--strength-level må vere mellom 0 og 9999");
+            }
+            strength_level = amount;
         } else {
             throw std::runtime_error("Ukjent argument. Bruk --help.");
         }
@@ -550,7 +735,7 @@ int main(int argc, char** argv) try {
     if (!dry_run) {
         mouse.emplace();
     }
-    play(pid, mouse ? &*mouse : nullptr, perfect_xp);
+    play(pid, mouse ? &*mouse : nullptr, perfect_xp, carry_capacity, strength_level);
     return 0;
 } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';
